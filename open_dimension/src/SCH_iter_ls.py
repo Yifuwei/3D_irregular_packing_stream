@@ -138,62 +138,35 @@ def voxel_floor(num):
 #     return result
 
 def nesting_evaluation(ongoing, topos_layout, packing_position_list, nesting, bin_size, encourage_dbl):
-    # for packing position
-    # nesting_evaluation(ongoing_object_info, topos_layout, packing_position_list, nesting, bin_size, _encourage_dbl)
+    """Evaluate each position independently; never accumulate trial pieces."""
+    if not packing_position_list:
+        return False
+    occupied = np.nonzero(topos_layout)
+    fixed_min = tuple(int(v.min()) for v in occupied) if occupied[0].size else None
+    fixed_max = tuple(int(v.max()) for v in occupied) if occupied[0].size else None
+    moving = np.nonzero(ongoing['array'])
+    moving_min = tuple(int(v.min()) for v in moving)
+    moving_max = tuple(int(v.max()) for v in moving)
+    def score(position):
+        lo = tuple(moving_min[k] + int(position[k]) for k in range(3))
+        hi = tuple(moving_max[k] + int(position[k]) for k in range(3))
+        if fixed_min is not None:
+            lo = tuple(min(lo[k], fixed_min[k]) for k in range(3))
+            hi = tuple(max(hi[k], fixed_max[k]) for k in range(3))
+        edges = tuple(hi[k] - lo[k] + 1 for k in range(3))
+        if nesting == 1:
+            primary = math.prod(edges)
+        elif nesting == 2:
+            primary = 4 * sum(edges)
+        elif nesting == 3:
+            primary = hi[2] + 1
+        else:
+            raise ValueError('Unknown nesting objective')
+        # A proximity preference may only break ties in the primary objective.
+        proximity = sum(int(v) ** 2 for v in position) if encourage_dbl else 0
+        return primary, proximity, int(position[2]), int(position[0]), int(position[1])
+    return tuple(int(v) for v in min(packing_position_list, key=score))
 
-    best_position = (-1,-1,-1)
-    best_value = np.inf
-    value_list_pairs = []
-    topos_copy = copy.deepcopy(topos_layout)
-    
-
-    for each_position in packing_position_list: 
-
-        # This is for evaluation 
-        # translated_test = np.roll(ongoing, shift=each_position, axis=(0, 1, 2))
-        # translated_test = translation_njit(ongoing,each_position)
-        
-        bin_test = insert_add(topos_copy,ongoing["array"],each_position)
-        
-        # distance to the original point, add to the value to select the point which is closer to (0,0,0)
-        # smaller the value, is better. 
-        distance_to_0 = 0
-        
-        if encourage_dbl:
-            distance_to_0 =  (each_position[0])**2 + (each_position[1])**2 + (each_position[2])**2
-            # trace(f"Distance to original point {distance_to_0}")
-            
-        # accessible = accessibility_check(translated_test, position_bin, topos_partial_solution, bin_size)
-        # trace(f"The accessibility check is finished")
-        # if accessible:
-        # print(f"The packing position is accessible vertically.")
-
-        x,y,z = get_bounding_box(bin_test)
-
-        if nesting == 1: 
-            
-            value = x * y * z + distance_to_0
-            
-        elif nesting == 2: 
-            # smaller value is better
-            value = 4 * (x + y + z) + distance_to_0 
-            
-        elif nesting == 3: 
-            # as smaller value is better, so a negative mark is required
-            _x,_y,_z  = np.where(bin_test == 1)
-            # value = - max(bin_size[0]*bin_size[1]*(bin_size[2]-z), bin_size[0]*(bin_size[1]-y)*bin_size[2], (bin_size[0]-x)*bin_size[1]*bin_size[2]) + distance_to_0 + (max(_z) ** 3)
-            value = max(_z)
-
-        value_list_pairs.append((each_position,value))
-
-        if value < best_value:
-            best_value = value
-            best_position = each_position
-            
-            
-    # sorted_positions = [pos for pos, value in sorted(value_list_pairs,key=lambda x:x[1])]
-            
-    return best_position
 
 def SC_heuristic(nfv_pool, ifv_pool, ongoing_object_info, current_layout, topos_layout, max_height_possible, 
                  bin_size, nesting_strategy, density, axis, container_shape, 
@@ -265,10 +238,13 @@ def SC_heuristic(nfv_pool, ifv_pool, ongoing_object_info, current_layout, topos_
         # smaller value is better
         nesting = 2
         
-    elif nesting_strategy == "maximum connected space": 
+    elif nesting_strategy in ("maximum connected space", "height_only"): 
         # as smaller value is better, so a negative mark is required
         nesting = 3
         
+    else:
+        raise ValueError("Unknown nesting strategy: " + str(nesting_strategy))
+
     best_position = nesting_evaluation(ongoing_object_info, topos_layout, packing_position_list, nesting, bin_size, _encourage_dbl)
             
     return best_position

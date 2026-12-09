@@ -469,35 +469,25 @@ def insert_add(big, small, offset):
     s0x, s0y, s0z = b0x - ox, b0y - oy, b0z - oz
     s1x, s1y, s1z = s0x + (b1x - b0x), s0y + (b1y - b0y), s0z + (b1z - b0z)
 
-    # add into big # just cover instead of sum 
-    np.logical_or(big[b0x:b1x, b0y:b1y, b0z:b1z], small[s0x:s1x, s0y:s1y, s0z:s1z],out=big[b0x:b1x, b0y:b1y, b0z:b1z])
+    # Preserve multiplicities so overlaps remain detectable. 
+    np.add(big[b0x:b1x, b0y:b1y, b0z:b1z], small[s0x:s1x, s0y:s1y, s0z:s1z], out=big[b0x:b1x, b0y:b1y, b0z:b1z])
 
     return big
 
 
-def get_ifv_cube_strip_packing(ongoing_info, container_size, max_height): 
-        
-    h = container_size[0]
-    w = container_size[1]
-    d = max_height
-
-    ifv = np.zeros((h,w,d), dtype=int)      
-    # print("DEBUG: ifv.shape:", ifv.shape, "container_size:", container_size)
-
-    # obj_length, obj_width, obj_height = get_bounding_box(ongoing_info["array"])
-    obj_length, obj_width, obj_height = aabb_rotate(ongoing_info["aabb"], ongoing_info["orientation"])      
-
-    available_x  = h - obj_length
-    available_y  = w - obj_width
-    available_z  = d - obj_height
-
-    # if it cannot be fitted in the bin return a zeros array
-    if available_x < 0 or available_y < 0 or available_z < 0:
+def get_ifv_cube_strip_packing(ongoing_info, container_size, max_height):
+    """All legal reference positions, including exact fits and wall contact."""
+    shape = (int(container_size[0]), int(container_size[1]), int(max_height))
+    if min(shape) <= 0:
+        raise ValueError('Search dimensions must be positive')
+    extent = aabb_rotate(ongoing_info['aabb'], ongoing_info['orientation'])
+    available = tuple(shape[k] - int(extent[k]) for k in range(3))
+    ifv = np.zeros(shape, dtype=np.uint8)
+    if min(available) < 0:
         return ifv
-    
-    ifv[:available_x, :available_y, :available_z] += 1
+    ifv[tuple(slice(0, n + 1) for n in available)] = 1
+    return ifv
 
-    return ifv  
     
 
 
@@ -596,7 +586,7 @@ def accessibility_check(ongoing_info, nfv, ifv, scene_size):
     # =========================================================
     # Using binary_propagation, potentially quicker
     top_mask = np.zeros(scene_size, dtype=bool)
-    top_mask[:, :, scene_size[2]-aabb_z-1] = True
+    top_mask[:, :, scene_size[2]-aabb_z] = True
 
     seeds = top_mask & all_feasible_region
 
@@ -755,6 +745,15 @@ def get_feasible_boundary(fixed, fixed_info, ongoing_info, container_size, conta
         
         #print("ifv cost", check_ifv2 - check_ifv1)
         
+    # An empty NFV means no collision is possible at any searched translation.
+    # Its dilated boundary is also empty; that is not an empty feasible region.
+    if not np.any(nfv):
+        get_feasible_boundary.empty_nfv_fallbacks = getattr(get_feasible_boundary, 'empty_nfv_fallbacks', 0) + 1
+        if _accessible_check:
+            reachable = accessibility_check(ongoing_info, nfv, ifv, (container_size[0], container_size[1], max_height_possible))
+            return reachable if not isinstance(reachable, bool) else False
+        return ifv
+
     structure = ball(1)
     # structure = np.ones((3, 3, 3), dtype=bool)
     dilated_voxel = binary_dilation(nfv, structure)
@@ -1054,33 +1053,10 @@ def get_bounding_box_njit_translation(shapes):
 #     return max_x - min_x  + 1, max_y - min_y + 1, max_z - min_z + 1
 
 def get_max_translation_nfv(shapes, container_size):
-    """
-    max allowable translation in the container
-    """
- 
-    x_vals, y_vals, z_vals = np.nonzero(shapes["array"]) 
+    """Number of legal nonnegative translations in each axis."""
+    extent = aabb_rotate(shapes['aabb'], shapes['orientation'])
+    return tuple(max(0, int(container_size[k]) - int(extent[k]) + 1) for k in range(3))
 
-    # if len(x_vals) == 0:
-    #     return 0, 0, 0
-    
-    max_x_shape, max_y_shape, max_z_shape = x_vals[0], y_vals[0], z_vals[0]
-
-    # for i in range(len(x_vals)):
-    #     if x_vals[i] > max_x_shape:
-    #         max_x_shape = x_vals[i]
-    #     if y_vals[i] > max_y_shape:
-    #         max_y_shape = y_vals[i]
-    #     if z_vals[i] > max_z_shape:
-    #         max_z_shape = z_vals[i]
-
-    # aabb = shapes["aabb"]
-    # trans = shapes["translation"]
-
-    delta_x = container_size[0] - max_x_shape
-    delta_y = container_size[1] - max_y_shape
-    delta_z = container_size[2] - max_z_shape
-
-    return delta_x, delta_y, delta_z
 
 @njit
 def get_max_translation_njit(shapes):
@@ -1210,7 +1186,7 @@ def get_nfv_cuda(fixed, ongoing, NFP_gpu, range_x, range_y, range_z, num_voxels)
         if vx >= shape_x or vy >= shape_y or vz >= shape_z:
             continue
         
-        if fixed[vx, vy, vz] == 1:
+        if fixed[vx, vy, vz] != 0:
             overlap = True
             break
 
@@ -1299,7 +1275,7 @@ def get_nfv_cuda(fixed, ongoing, NFP_gpu, range_x, range_y, range_z, num_voxels)
         if vx >= shape_x or vy >= shape_y or vz >= shape_z:
             continue
         
-        if fixed[vx, vy, vz] == 1:
+        if fixed[vx, vy, vz] != 0:
             overlap = True
             break
 

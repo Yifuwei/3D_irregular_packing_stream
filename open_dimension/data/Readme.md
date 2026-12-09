@@ -1,25 +1,11 @@
-# Dataset information
-This dataset includes the instances for the 3D Irregular packing problems solved in:
+# Voxel datasets
 
-_Voxel-based solution approaches to the 3D irregular packing problem_, C. Lamas-Fernandez, A. Martinez Sykora, J. Bennell
+BINVOX geometries and `InstanceDescription/*.txt` define the base datasets and piece multiplicities. Paths in instance records resolve against this data directory.
 
-The instances included are:
+Dataset attribution: *Voxel-based solution approaches to the 3D irregular packing problem*, C. Lamas-Fernandez, A. Martinez Sykora and J. Bennell. Original sources are retained below.
 
-|Instance | 	Type	| Source 	|Filenames |
-| --- | 	 ---	|  --- 	| --- |
-|Stoyan2 | 	    Voxelised   |	 [Stoyan2005]   | 	st05_e2.txt |
-|Stoyan3 | 	    Voxelised   |	 [Stoyan2005]   | 	St_05_Example3_normal.txt |
-|Merged_i |  	Voxelised   |	 [Egeblad2009]  | 	Merged*_normal.txt |
-|Experiment_1 | Voxelised   |	 [Liu2015]      | 	liu.txt |
-|Experiment_i | Voxelised   |	[Stoyan2004]    | 	st04_Example*_normal.txt |
-|Blobs_i |  	Generated	|   -               |	blobs/*.txt |
-|Shapes_3D | 	Adapted 	|   [Oliveira2000]	|   shapesn0_normal.txt |
-|Engine | 	    Realistic /Voxelised   |	[Harrell2015]   |	engine.txt |
-|Chess | 	    Realistic /Voxelised   |	[Edwards2014]   |	chess.txt |
+## References
 
-The information of the number and pieces included in each of the problem instances is located in `.txt` files in the `InstanceDescription` folder.
-
-# References:
 
 **[Stoyan2005]** Stoyan YG, Gil NI, Scheithauer G, Pankratov A, Magdalina I (2005) Packing of convex polytopes into a parallelepiped. Optimization: A Journal of Mathematical Programming and Operations Research 54(2):215{235, ISSN 0233-1934, URL http://dx.doi.org/10.1080/02331930500050681 
 
@@ -33,4 +19,4 @@ The information of the number and pieces included in each of the problem instanc
 
 **[Harrell2015]** Harrell E (2015) Toyota 4 Cylinder Engine 22RE, Complete working model. URL http://www.thingiverse.com/thing:644933 
 
-**[Edwards2014]** Edwards T (2014) Classic Chess Set from glChess. URL https://www.thingiverse.com/thing:322616 
+**[Edwards2014]** Edwards T (2014) Classic Chess Set from glChess. URL https://www.thingiverse.com/thing:322616

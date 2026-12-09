@@ -602,12 +602,12 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_shape_list,
                                     elif ALG == "GRASP_ILS": 
                                         
                                         # define the parameter/effort level of ILS algorithm
-                                        iter_limit_per_GRASP_iter = 100
-                                        time_limit = 3600
+                                        iter_limit_per_GRASP_iter = experiment_iterations
+                                        time_limit = experiment_time
                                         alpha = 1   
                                         # to select a piece and its orientation and packing position
 
-                                        kick_trigger_time = 50
+                                        kick_trigger_time = experiment_kick_trigger
                                         kick_level = "medium"
 
                                     elif ALG == "BLF":

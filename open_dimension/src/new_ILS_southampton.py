@@ -336,7 +336,7 @@ def ILS_from_the_first_piece(object_info_total, nfv_pool, ifv_pool, max_radio, r
 
     # print('pieces orientation pool is: ',pieces_orientation)
     __x,__y,__z = np.where(topos_layout == 1)
-    height = max(__z)
+    height = int(max(__z)) + 1
 
     # N, U, U_star = get_final_performance(object_info_total, container_size, container_shape, layout)
 
@@ -358,7 +358,7 @@ def ILS_from_the_first_piece(object_info_total, nfv_pool, ifv_pool, max_radio, r
     if visualisation:
         visualize_voxel_model(layout, pieces_order, container_size, container_shape)
 
-    if ALG == "fixed_CA" or ALG == "random_CA" or ALG == "BLF":
+    if ALG == "fixed_CA" or ALG == "random_CA" or ALG == "BLF" or len(orientations_list) <= 1:
         return height, no_overlap, ca_time, len(layout)
     
 
@@ -491,7 +491,7 @@ def ILS_from_the_first_piece(object_info_total, nfv_pool, ifv_pool, max_radio, r
 
             else:
                 __x,__y,__z = np.where(topos_layout == 1)
-                perform_this_iter = max(__z)  
+                perform_this_iter = int(max(__z)) + 1  
 
             if meta_TIME > time_limit:
                 trace("Has reached the time limit, stop!")
@@ -639,9 +639,14 @@ def ILS_from_the_first_piece(object_info_total, nfv_pool, ifv_pool, max_radio, r
                                                                         SCH_nesting_strategy, density = 5, axis = 'z', 
                                                                         _type = selection_type, _accessible_check = accessible_check, _encourage_dbl = True, 
                                                                         _select_range = selection_range,flag_NFV_POOL=flag_NFV_POOL, _TRACE = False)
-                start = time.time()
-                
+                end = time.time()
+
                 meta_TIME += (end-start)
+                if isinstance(topos_layout, bool):
+                    local_best_orientations_list_no_bin = copy.deepcopy(global_best_orientations_list_no_bin)
+                    local_best_iteration = global_best_iteration
+                    local_best_perform = global_best_perform
+                    continue
                 
                 # if isinstance(topos_layout,bool):
                 #     perform_this_iter = 99999999
@@ -649,7 +654,7 @@ def ILS_from_the_first_piece(object_info_total, nfv_pool, ifv_pool, max_radio, r
 
                 # else:
                 __x,__y,__z = np.where(topos_layout == 1)
-                perform_this_iter = max(__z)  
+                perform_this_iter = int(max(__z)) + 1  
                 
                 
                 no_change_time = 0

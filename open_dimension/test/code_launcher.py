@@ -10,14 +10,12 @@ import matplotlib.pyplot as plt
 import line_profiler
 
 from scipy.ndimage import binary_fill_holes
-from sqlalchemy import true
 
 # ========================================================\
 # call function in src
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
 import binvox_rw
-from iter_local_search import iter_local_search, bin_lower_bound, pieces_selection_ls
 from new_ILS_southampton import ILS_from_the_first_piece # , GRASP, GRASP_ILS
 from function_lib import save_voxel_model, NFV_POOL, IFV_POOL, get_bounding_box
 
@@ -393,6 +391,15 @@ def load_instance(instance_id, input_dir="../instances"):
 
     instance_dir = os.path.join(input_dir, f"{instance_id}.txt")
 
+    if not os.path.exists(instance_dir):
+        from run_strip_experiments import load_dataset, DEFAULT_PROJECT
+        dataset = instance_id.split('_seq', 1)[0]
+        object_info_total, _, _, _ = load_dataset(dataset, DEFAULT_PROJECT / 'data')
+        seed_match = re.search(r'_seq(\d+)_', instance_id)
+        if seed_match:
+            np.random.default_rng(int(seed_match.group(1))).shuffle(object_info_total)
+        return 'cube', 999999, 1, object_info_total
+
     with open(instance_dir, "r", encoding="utf-8") as file:
 
         first_line = True
@@ -504,6 +511,7 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_size_list, st
 
         for seq_seed in seq_seed_list:
 
+            sort = False
             if seq_seed == "sorted":
                 sort = True
                 seq_seed = 3
@@ -527,10 +535,10 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_size_list, st
                                 packing_alg  = "SCH"
                                 selection_type = "bounding_box"
                                 selection_range = "bottom_top"
-                                SCH_nesting_strategy = "maximum connected space" # this has been swift to min height
+                                SCH_nesting_strategy = "height_only"
                                 # SCH_nesting_strategy = "waste_overlap_distance"
                                 # _evaluation = "waste_overlap_distance" 
-                                _evaluation = "minimum_bb_volume"    # this has included height!
+                                _evaluation = "height_only"
 
                             # for cylinder
                             elif container_shape == 'cylinder':
@@ -661,7 +669,7 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_size_list, st
                                                                                                 packing_alg, selection_type, selection_range, accessible_check,
                                                                                                 SCH_nesting_strategy, _evaluation, ALG,
                                                                                                 container_size, container_shape,
-                                                                                                iteration_limit= iteration_limit, time_limit=time_limit, alpha=alpha, kick_trigger_time=kick_trigger_time, kick_level=kick_level, flag_NFV_POOL=False, visualisation = True, _TRACE = True)
+                                                                                                iteration_limit= iteration_limit, time_limit=time_limit, alpha=alpha, kick_trigger_time=kick_trigger_time, kick_level=kick_level, flag_NFV_POOL=False, visualisation = False, _TRACE = True)
                                                                                                                                                                                                             
                                                                                                                                                 # def ILS_from_the_first_piece(object_info, nfv_pool, max_radio, rho, orientations, ils_orientations, orientations_list,
                                                                                                                                                 #             packing_alg, selection_type, selection_range, accessible_check,
@@ -822,4 +830,6 @@ def __main__():
     
     # df.to_csv(f"open_dimension_test_overall.csv", index = False)
 
-__main__()
+if __name__ == '__main__':
+    from run_strip_experiments import main
+    main()

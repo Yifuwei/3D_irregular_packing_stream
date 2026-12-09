@@ -269,11 +269,10 @@ def evaluation(topos_layout_test, current_layout_test, object_info, packing_posi
         
         return bb_edges_len
     
-    elif _evaluation == "height_only": 
+    elif _evaluation == "height_only":
 
-        x,y,z = np.where(translated_test == 1)
-
-        return max(z)  
+        z = np.flatnonzero(np.any(topos_layout_test != 0, axis=(0, 1)))
+        return int(z[-1] + 1) if z.size else 0  
 
 # # This is for vertical only  
 # def accessibility_check(next_piece, bin_position, topos_layout, container_size):
@@ -539,269 +538,15 @@ def back_to_origin(object_info):
 
 
 # @profile
-def packing_3D_voxel_lookback(original_object_info_total, nfv_pool, ifv_pool, orientation, container_size, 
-                              container_shape,
-                              packing_alg, _evaluation,
-                              SCH_nesting_strategy, density, axis, 
-                              _type, _accessible_check, _encourage_dbl,
-                              _select_range, random_CA, random_CA_threshold, flag_NFV_POOL, _TRACE):
-    
-    # packing_3D_voxel_lookback(object_info_total, nfv_pool, ifv_pool, orientations, container_size,
-    #                             container_shape, rho, max_radio, 
-    #                             packing_alg, orien_evaluation,
-    #                             SCH_nesting_strategy, density = 5, axis = 'z', 
-    #                             _type = selection_type, _accessible_check = accessible_check, _encourage_dbl = True, 
-    #                             _select_range = selection_range, random_CA= random_CA, random_CA_threshold = random_CA_threshold, _TRACE = False) 
+def packing_3D_voxel_lookback(original_object_info_total, nfv_pool, ifv_pool, orientation, container_size, container_shape, packing_alg, _evaluation, SCH_nesting_strategy, density, axis, _type, _accessible_check, _encourage_dbl, _select_range, random_CA, random_CA_threshold, flag_NFV_POOL, _TRACE):
+    """Pack every item or raise PackingError after exhausting orientations."""
+    from strip_packing_core import construct
+    return construct(original_object_info_total, nfv_pool, ifv_pool, orientation,
+        container_size, container_shape, packing_alg, _evaluation,
+        SCH_nesting_strategy, density, axis, _type, _accessible_check,
+        _encourage_dbl, _select_range, random_CA, random_CA_threshold,
+        flag_NFV_POOL, _TRACE, evaluation)
 
-    # the constructive algorithm
-
-    """
-    A packing alg considering checking previous bins 
-    (first fit principle)
-
-    Args:
-        polygon_total (3D array): voxelised data
-        orientation (2D tuple): orientation of object (degree_tuple, rotate_axis_tuple)
-
-    Returns:
-        4D array: 3d matrix of 0-1 for each container 
-    
-        
-    # structure of object_info_total
-    # =======================================================================================
-    # key --      value                     --    value example
-    # =======================================================================================
-    # "array"     -- current 3D binary array        --    np.array((0 0 0),(1,1,1)...) (np array)     
-    # "translation"     -- translation (for retrieve nfv) --    (11,13,67) (tuple)
-    # "orientation"     -- orientation (for retrieve nfv) --    "x_180" (string)
-    # "bin_position"     -- bin position                   --    5 (6 th bin) (int)
-    # "volume"     -- volume after filling holes     --    800 (int)
-    # "radio"     -- radioactivity                  --    1100 (float)
-    # "piece_type"     -- piece type (for retrieve nfv)  --    777 (a number represents a group of item) (int)
-    # =======================================================================================
-
-    """    
-    
-
-    global TRACE
-    TRACE = _TRACE
-
-    current_layout = [] # a 4d structure to store objects' state
-    topos_layout = np.zeros(container_size)
-
-    pieces_order = [] # to track the packing order
-    # radio_list = [] # to track the radioactivity of pieces in the bin
-        
-    first_flag = True 
-    num_piece = 0
-    
-    for each_object_info in original_object_info_total:
-        max_height_possible = 0
-
-        trace(f"Packing begins for object {num_piece}.")
-
-        best_degree = 0
-        best_axis = "x"
-
-        packing_posi_info_current_bin = [] # to track the feasible packing position in the current bin
-
-        if first_flag == True:
-            trace("It is the first object in the last bin")
-
-            # if it is the first item, pack as low as possible
-            for each_degree in orientation[0]:
-                trace(f"Try next degree {each_degree}")
-                
-                if each_degree == 0: 
-                    orientations_list = ["x"]
-
-                else:
-                    orientations_list = orientation[1]
-
-                for each_axis in orientations_list:
-                    trace(f"Try next axis {each_axis}")
-                    # orientation_str = each_axis + "_" + str(each_degree)
-                    # for each orientation of the object
-
-                    try_info_tem = copy.deepcopy(each_object_info)
-
-                    if each_degree == 0:
-                        pass
-
-                    else:
-                        try_info_tem["array"] = rotate_voxel(try_info_tem["array"], each_degree, each_axis)
-                        try_info_tem["orientation"] = each_axis + "_" + str(each_degree)
-
-                    # print("shape of rotated shape", np.shape(rotated_shape))
-
-                    x,y,z = np.where(try_info_tem["array"] == 1) # index of where space is occupied
-
-                    
-                    # best_value = len(rotated_shape[2])# the length of z axis
-                    
-                    # To pack as low as possible
-                    value = max(z) # the max height of the item
-
-                    if container_shape == "cube":
-                        min_x = 0
-                        min_y = 0
-                        
-                    elif container_shape == "cylinder":
-                        # print("treat it as cylinder")
-                        # ifv needs to change 
-                        max_height_possible = value
-                        ifv = get_ifv_cube_strip_packing(each_object_info,container_size,max_height_possible)
-                        # visualize_single_object(ifv,container_size)
-                        _x, _y, _z = np.where(ifv == 1) 
-                        
-                        min_x = np.min(_x) 
-                        min_y = np.min(_y[_x == min_x])                                       
-                        
-                    # trace(f"The value of this position is {value} current best value is {best_value}") 
-
-                    packing_posi_info_current_bin.append((value,each_degree,each_axis,(min_x,min_y,0)))
-
-                    # if value < best_value:
-                    #     best_value = value
-                    #     best_degree = each_degree
-                    #     best_axis = each_axis
-                    #     best_translation = (min_x, min_y, 0)                   
-                    
-            first_flag = False # not the first item anymore
-        
-        else: 
-            # if it is not the first item in this bin
-            # print("It is not the first object")
-   
-            for each_degree in orientation[0]:
-                trace(f"Try next degree {each_degree}")
-                
-                if each_degree == 0: 
-                    orientations_list = ["x"]
-
-                else:
-                    orientations_list = orientation[1]
-                    
-                for each_axis in orientation[1]:
-                    trace(f"Try next axis {each_axis}")
-                    # for each orientation of the object
-
-                    # orientation_str = each_axis + "_" + str(each_degree)
-                    # rotated_shape = rotate_voxel(each_object_info["array"],each_degree,each_axis)
-
-                    try_info_tem = copy.deepcopy(each_object_info)
-
-                    if each_degree == 0:
-                        pass
-
-                    else:
-                        try_info_tem["array"] = rotate_voxel(try_info_tem["array"], each_degree, each_axis)
-                        try_info_tem["orientation"] = each_axis + "_" + str(each_degree)
-
-                    aabb_x,aabb_y,aabb_z = aabb_rotate(try_info_tem["aabb"],try_info_tem["orientation"])
-                    x,y,z = np.where(topos_layout == 1)
-                    # visualize_single_object(topos_layout,np.shape(topos_layout))
-                    # print(np.shape(topos_layout),z,max(z))
-                    # exit(-1)
-                    max_height_possible = min(max(z) + aabb_z,container_size[2])
-
-                    packing_position = SC_heuristic(nfv_pool,ifv_pool, try_info_tem, current_layout, topos_layout, max_height_possible, 
-                                                    container_size, SCH_nesting_strategy, density, axis, container_shape,
-                                                    _type, _accessible_check, _encourage_dbl, _select_range, flag_NFV_POOL, _TRACE)
-                    # print(packing_position)
-                    # def SC_heuristic(nfv_pool,ifv_pool, ongoing_object_info, current_layout, topos_layout, position_bin, 
-                    #                     bin_size, nesting_strategy, density, axis, container_shape, 
-                    #                     _type, _accessible_check, _encourage_dbl, _select_range, _TRACE): 
-
-                        
-                    # time_check2 = time.time() 
-
-                    # trace(f"packing position is found, cost {time_check2-time_check1} s")
-
-                    if isinstance(packing_position,tuple): 
-
-                        # This is for evaluation 
-                        current_layout_test = copy.deepcopy(current_layout)   
-                        topos_layout_test =  copy.deepcopy(topos_layout)                                     
-                        # translated_test = translate_voxel(try_info_tem["array"],packing_position)
-                        insert_add(topos_layout_test,try_info_tem["array"],packing_position)
-
-                        value = evaluation(topos_layout_test, current_layout_test, try_info_tem, packing_position, (container_size[0],container_size[1],max_height_possible),  _evaluation)
-
-                        # trace(f"The value of this position is {value} current best value is {best_value}") 
-                        
-                        packing_posi_info_current_bin.append((value,each_degree,each_axis,packing_position))
-
-                        # if value < best_value:
-                            
-                        #     best_value = value
-                        #     best_degree = each_degree
-                        #     best_axis = each_axis
-                        #     best_translation = packing_position
-                            
-                    
-                    else:
-                        trace("Can't find solution in this orientation")
-                        pass
-                    
-                    # =================================================================================================
-
-            # this is the updates for the last bin
-            trace(f"The piece {num_piece} has been packed") 
-
-        if not packing_posi_info_current_bin:
-            print("!!!!!!Can't Pack this piece!!!!!")
-            pass    
-
-        else:
-            packing_posi_info_current_bin.sort(key = lambda x:x[0]) # The smaller, the better. 
-            packing_posi_candidates = packing_posi_info_current_bin[:random_CA_threshold]
-
-            position_info = []
-            
-            if random_CA: 
-                _ = np.random.randint(0,min(random_CA_threshold,len(packing_posi_candidates)))
-                position_info = packing_posi_info_current_bin[_]
-
-            else:
-                position_info = packing_posi_info_current_bin[0]
-
-            best_degree = position_info[1]
-            best_axis = position_info[2]
-            best_translation = position_info[3]
-
-            # structure of object_info_total
-            # =======================================================================================
-            # key --      value                     --    value example
-            # =======================================================================================
-            # "array"     -- current 3D binary array        --    np.array((0 0 0),(1,1,1)...) (np array)     
-            # "translation"     -- translation (for retrieve nfv) --    (11,13,67) (tuple)
-            # "orientation"     -- orientation (for retrieve nfv) --    "x_180" (string)
-            # "bin_position"     -- bin position                   --    5 (6 th bin) (int)
-            # "volume"     -- volume after filling holes     --    800 (int)
-            # "radio"     -- radioactivity                  --    1100 (float)
-            # "piece_type"     -- piece type (for retrieve nfv)  --    777 (a number represents a group of item) (int)
-            # =======================================================================================
-
-            # update object info
-            each_object_info["array"] = rotate_voxel(each_object_info["array"],best_degree,best_axis)
-            # each_object_info["array"] = translate_voxel(each_object_info["array"],best_translation)
-            each_object_info["translation"] = best_translation
-            each_object_info["orientation"] = best_axis + "_" + str(best_degree)
-
-            current_layout.append(each_object_info)
-            # print(best_translation)
-            #########################################
-            insert_add(topos_layout,each_object_info["array"],best_translation)
-            # topos_layout += each_object_info["array"] 
-            #########################################
-
-            pieces_order.append(num_piece) # for tracking the packing order
-
-        # add a partial visualised here
-        num_piece += 1
-              
-    return current_layout, topos_layout, pieces_order
 
 
 def repacking_new_ILS(original_object_info_total, selected_info, nfv_pool, ifv_pool, best_orientations_list_no_bin, old_data_pool, global_best_iter, orientation, container_size, 
@@ -955,6 +700,9 @@ def repacking_new_ILS(original_object_info_total, selected_info, nfv_pool, ifv_p
                         try_info_tem["array"] = rotate_voxel(try_info_tem["array"], each_degree, each_axis)
                         try_info_tem["orientation"] = each_axis + "_" + str(each_degree)
 
+                    extent = get_bounding_box(try_info_tem["array"])
+                    if any(extent[k] > container_size[k] for k in range(3)):
+                        continue
                     x,y,z = np.where(try_info_tem["array"] == 1) # index of where space is occupied
                     # orientation_str = each_axis + "_" + str(each_degree)
                     # best_value = len(rotated_shape[2])# the length of z axis
@@ -1028,7 +776,7 @@ def repacking_new_ILS(original_object_info_total, selected_info, nfv_pool, ifv_p
                     x,y,z = np.where(topos_layout == 1)
 
                     # time_check1 = time.time() 
-                    max_height_possible = min(max(z) + aabb_z,container_size[2])
+                    max_height_possible = min(max(z) + 1 + aabb_z,container_size[2])
 
                     packing_position = SC_heuristic(nfv_pool, ifv_pool, try_info_tem, current_layout, topos_layout, max_height_possible, 
                                                     container_size, SCH_nesting_strategy, density, axis, container_shape, 
@@ -1177,6 +925,9 @@ def kick_repacking(original_object_info_total, nfv_pool, ifv_pool, orientation, 
                         try_info_tem["array"] = rotate_voxel(try_info_tem["array"],each_degree,each_axis)
                         try_info_tem["orientation"] = each_axis + "_" + str(each_degree)
 
+                    extent = get_bounding_box(try_info_tem["array"])
+                    if any(extent[k] > container_size[k] for k in range(3)):
+                        continue
                     x,y,z = np.where(try_info_tem["array"] == 1) # index of where space is occupied
                     # orientation_str = each_axis + "_" + str(each_degree)
                     # best_value = len(rotated_shape[2])# the length of z axis
@@ -1241,7 +992,7 @@ def kick_repacking(original_object_info_total, nfv_pool, ifv_pool, orientation, 
                     aabb_x,aabb_y,aabb_z = aabb_rotate(try_info_tem["aabb"],try_info_tem["orientation"])
 
                     x,y,z = np.where(topos_layout == 1)       
-                    max_height_possible = min(max(z) + aabb_z,container_size[2])
+                    max_height_possible = min(max(z) + 1 + aabb_z,container_size[2])
 
                     packing_position = SC_heuristic(nfv_pool,ifv_pool, try_info_tem, current_layout, topos_layout, max_height_possible, 
                                                     container_size, SCH_nesting_strategy, density, axis,container_shape,
@@ -1286,10 +1037,7 @@ def kick_repacking(original_object_info_total, nfv_pool, ifv_pool, orientation, 
             # temporarily place in a bin at the bad & infeasible position and search by LS
 
             trace("!!! Can't pack this object !!!")
-            best_degree = 0
-            best_axis = "x"
-            temaabb = each_object_info["aabb"]
-            best_translation = (int(container_size[0])-int(temaabb[0]),int(container_size[1])-int(temaabb[1]),int(container_size[2])-int(temaabb[2]))
+            return False, False, False
 
             # current_layout = False
             # return False, False, False
