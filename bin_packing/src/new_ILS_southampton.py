@@ -10,7 +10,7 @@ import line_profiler
 
 from scipy.ndimage import binary_fill_holes
 from packing_iter_ls import packing_3D_voxel_lookback, visualize_voxel_model, visualize_single_object, repacking_new_ILS, kick_repacking, improved_repack
-from function_lib import save_voxel_model, get_bounding_box
+from function_lib import save_voxel_model, get_bounding_box, axes_for_degree
 
 global TRACE
 
@@ -296,7 +296,7 @@ def orientation_selection_ls(orientations):
         if each_degree == 0:
             tem_orien_list.append('x_0')
         else:
-            for each_axis in orientations[1]:
+            for each_axis in axes_for_degree(orientations, each_degree):
                 _str = each_axis + "_" + str(each_degree)
                 tem_orien_list.append(_str)
                 
@@ -810,10 +810,12 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
                  orientations_list, packing_alg, selection_type, selection_range, accessible_check,
                  SCH_nesting_strategy, orien_evaluation, ALG, container_size, container_shape,
                  iteration_limit=None, time_limit=None, kick_trigger_time="auto",
-                 kick_level='medium', flag_NFV_POOL=False, visualisation=False, _TRACE=False, ca_search_observer=None, piece_seed=101, position_seed=202):
+                 kick_level='medium', flag_NFV_POOL=False, visualisation=False, _TRACE=False, ca_search_observer=None, piece_seed=101, position_seed=202, ls_limit=None, run_stats=None, search_limit_s=None):
     
     """Run dynamic-preference descent and kicks with independent best states.
 
+    ls_limit counts only local repacks. search_limit_s starts after construction.
+    run_stats optionally records phase timings.
     Auto kicks follow ceil(n/2) consecutive rejected LS repacking calls.
     Improvements and kicks reset the failure counter; total search continues.
 
@@ -835,6 +837,10 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
         raise ValueError("Unsupported ALG")
     if not object_info_total:
         raise ValueError("At least one piece is required")
+    if ls_limit is not None and (not isinstance(ls_limit, (int, np.integer)) or ls_limit < 0):
+        raise ValueError("ls_limit must be a nonnegative integer or None")
+    if search_limit_s is not None and (not math.isfinite(search_limit_s) or search_limit_s < 0):
+        raise ValueError("search_limit_s must be finite and nonnegative or None")
     if iteration_limit is not None and (not isinstance(iteration_limit, (int, np.integer)) or iteration_limit < 0):
         raise ValueError("iteration_limit must be a nonnegative integer or None")
     if time_limit is not None and (not math.isfinite(time_limit) or time_limit < 0):
@@ -906,12 +912,18 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
     if visualisation:
         visualize_voxel_model(layout, pieces_order, container_size, container_shape)
 
+    search_start = time.perf_counter()
+    initial_queries = nfv_pool.all_nfv_cal if run_stats is not None else 0
+    initial_misses = nfv_pool.val_nfv_cal if run_stats is not None else 0
+    n_ls = 0
     n_iter = 0
     no_change_time = iter_piece_selection = 0
     visited_pieces.clear()
 
     def budget_exhausted():
-        return ((iteration_limit is not None and n_iter >= iteration_limit) or
+        return ((ls_limit is not None and n_ls >= ls_limit) or
+                (search_limit_s is not None and time.perf_counter() - search_start >= search_limit_s) or
+                (iteration_limit is not None and n_iter >= iteration_limit) or
                 (time_limit is not None and time.perf_counter() - overall_start >= time_limit))
 
     # Exclude the last bin only while the accepted layout matches construction.
@@ -965,7 +977,9 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
         trace(f"Evaluation {n_iter}: N-U*={perform_this_iter}, accepted={accepted}, kick={is_kick}")
         return accepted, N
 
-    nonstop = ALG == "ILS" and N > 1
+    # A fixed LS workload must be comparable even after reaching one bin.
+    fixed_workload = ls_limit is not None or search_limit_s is not None
+    nonstop = ALG == "ILS" and (N > 1 or fixed_workload)
     while nonstop and not budget_exhausted():
         # Select from the accepted local solution, never from a rejected trial.
         filtered_data = data_pool[local_best_iteration]
@@ -979,7 +993,7 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
         selected_index = improve_pieces_selection_ls(
             selection_info, iter_piece_selection, LS_stage_var,
             num_used_bin, seed=None, deterministic=False,
-            exclude_last_bin=exclude_last_bin, rng=piece_rng, visited=visited_pieces)
+            exclude_last_bin=exclude_last_bin and num_used_bin > 1, rng=piece_rng, visited=visited_pieces)
         iter_piece_selection += 1
         other_orientations = [value for value in orientations_list
                               if value != local_best_orientations_list_no_bin[selected_index]]
@@ -999,10 +1013,11 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
                 packing_alg, orien_evaluation, SCH_nesting_strategy,
                 _type="bounding_box", **common)
             T = time.perf_counter() - start
+            n_ls += 1
             n_iter += 1
             accepted, N = accept_candidate(layout, topos_layout, radio_layout,
                                           pieces_order, T, selected_info)
-            if N == 1 or budget_exhausted():
+            if (N == 1 and not fixed_workload) or budget_exhausted():
                 nonstop = False
                 break
             if accepted:
@@ -1030,11 +1045,18 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
                 n_iter += 1
                 _, N = accept_candidate(layout, topos_layout, radio_layout,
                                         pieces_order, T, "kick", is_kick=True)
-                if N == 1 or budget_exhausted():
+                if (N == 1 and not fixed_workload) or budget_exhausted():
                     nonstop = False
                 # Rebuild piece selection and orientation candidates after every kick.
                 break
 
+    if run_stats is not None:
+        run_stats.update(ls=n_ls, kicks=n_iter - n_ls,
+                         construction_s=search_start - overall_start,
+                         search_s=time.perf_counter() - search_start,
+                         ca_queries=initial_queries, ca_misses=initial_misses,
+                         search_queries=nfv_pool.all_nfv_cal - initial_queries,
+                         search_misses=nfv_pool.val_nfv_cal - initial_misses)
     best_data = data_pool[global_best_iteration]
     original_data = data_pool["origin"]
     best_current_layout = best_data["bin_real_layout"]

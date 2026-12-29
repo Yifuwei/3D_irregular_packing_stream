@@ -376,8 +376,9 @@ def improved_GRASP_weight_radio(object_info_total, nfv_pool, ifv_pool, max_radio
                                  {'CA': config+('CA',selection_type,rcl_tolerance),
                                   'LS': config+('LS','bounding_box',None)}, cache_observer)
     choices = list(dict.fromkeys(orientations_list))
+    from function_lib import axes_for_degree
     ca_choices = list(dict.fromkeys('x_0' if d == 0 else f'{ax}_{d}'
-                                  for d in orientations[0] for ax in orientations[1]))
+                                  for d in orientations[0] for ax in axes_for_degree(orientations, d)))
     started = time.perf_counter()
     original = best = None
     def evaluate(state):

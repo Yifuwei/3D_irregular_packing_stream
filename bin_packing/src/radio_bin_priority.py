@@ -36,6 +36,7 @@ def with_radio_bin_priority(function):
         wrapper_started=time.perf_counter()
         import numpy as np
         from improved_GRASP_weight_radio import GlobalRankedPacking, _geometry_search
+        from function_lib import axes_for_degree
         from packing_iter_ls import rotate_voxel, translate_voxel
         from orientation_rcl import choose_orientation
 
@@ -103,7 +104,7 @@ def with_radio_bin_priority(function):
             engine.policy_keys['CA']=base+('CA',p['selection_type'],'pooled_extrema')
             engine.pooled_selector=orientation_selector if ctx['tolerance'] is not None else None
             orientations=list(dict.fromkeys('x_0' if d==0 else f'{axis}_{d}'
-                              for d in a[3][0] for axis in a[3][1]))
+                              for d in a[3][0] for axis in axes_for_degree(a[3], d)))
             return observe('construction',engine.construct(orientations))
 
         def repack(*a, **kw):

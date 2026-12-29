@@ -6,7 +6,9 @@
 #  */
 
 
-import numpy as np 
+from functools import lru_cache
+
+import numpy as np
 import math
 import binvox_rw
 import plotly.graph_objects as go
@@ -26,348 +28,114 @@ from scipy.ndimage import binary_fill_holes, binary_dilation, label, binary_prop
 # from threeD_PACKING_VOXEL import get_nfv, visualize_voxel_model, visualize_single_object, get_feasible_boundary
 
 class NFV_POOL:
+    """Cache compact collision masks for one set of piece types."""
+
+    planes = {"x": (1, 2), "y": (0, 2), "z": (0, 1)}
 
     def __init__(self, max_size=3000):
-
         self.nfv_pool = {}
         self.max_size = max_size
-        self.all_nfv_cal = 0
-        self.val_nfv_cal = 0
-        self.rep_nfv_cal = 0
+        self.all_nfv_cal = self.val_nfv_cal = self.rep_nfv_cal = 0
 
-    # @profile
     def pre_get_nfv_gpu(self, fix_info, ongoing_info):
-        # nfv is unavailable region
+        # Index a - b + (extent_B - 1) represents a collision of voxels a, b.
+        # Trim translated and container-padded arrays before transferring to CUDA.
+        def tight(array):
+            bounds = tuple(slice(v.min(), v.max() + 1) for v in np.nonzero(array))
+            return array[bounds]
 
-        # x1,y1,z1 = get_bounding_box(fix_info["array"])
-        # x2,y2,z2 = get_bounding_box(ongoing_info["array"])
-        # print("fixed computation",(x1,y1,z1))
-        # print("ongoing computation",(x2,y2,z2))
+        fixed = tight(fix_info["array"])
+        moving = tight(ongoing_info["array"])
+        shifted = np.pad(fixed, [(n - 1, 0) for n in moving.shape])
+        return get_nfv_gpu(shifted, moving, shifted.shape, shifted.shape).astype(bool, copy=False)
 
-        x1,y1,z1 = aabb_rotate(fix_info["aabb"], fix_info["orientation"])
-        x2,y2,z2 = aabb_rotate(ongoing_info["aabb"], ongoing_info["orientation"])
-        # print((x1,y1,z1))
-        # print((x2,y2,z2))
+    def get_nfv_key(self, a, b):
+        def orientation(item):
+            value = item["orientation"]
+            return "x_0" if value.endswith("_0") else value
 
-        # exit(-1)
-        dimension = (x1+2*x2,
-                    y1+2*y2,
-                    z1+2*z2)  
-        
-        normal_fixed = pre_normalised_object(fix_info["array"],dimension)
-        normal_ongoing = pre_normalised_object(ongoing_info["array"],dimension)
-        
-        # move nfv to the "central position of the container"
-        # This is for create space to move ongoing piece
-        normal_fixed = translate_voxel_quick(normal_fixed,(x2,y2,z2))
+        return (a["piece_type"], orientation(a), b["piece_type"], orientation(b))
 
-        calculations = (x1+x2, y1+y2, z1+z2)
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def _rotation(orientation):
+        axis, angle = orientation.split("_")
+        turns, remainder = divmod(int(angle), 90)
+        if remainder:
+            raise ValueError("NFV rotations must be multiples of 90 degrees")
+        # Match rotate_voxel's np.rot90 convention, including the (x,z) plane.
+        matrix = np.eye(3, dtype=np.int8)
+        for letter in axis:
+            i, j = NFV_POOL.planes[letter]
+            for _ in range(turns % 4):
+                matrix[i], matrix[j] = -matrix[j], matrix[i].copy()
+        matrix.flags.writeable = False
+        return matrix
 
-        NFV = get_nfv_gpu(normal_fixed, normal_ongoing, dimension, calculations)
-          
-        return NFV
-    
-    # @profile
-    def get_nfv_key(self, obj1_info, obj2_info):
+    @staticmethod
+    @lru_cache(maxsize=676)
+    def _frames(first, second):
+        a = NFV_POOL._rotation(first)
+        b = NFV_POOL._rotation(second)
+        relative = a.T @ b
 
-        return (obj1_info["piece_type"], obj1_info["orientation"], obj2_info["piece_type"], obj2_info["orientation"])
-    
-    # @profile
+        def transform(matrix):
+            # A signed permutation maps tight boxes by transpose and reversal.
+            axes = tuple(np.abs(matrix).argmax(axis=1))
+            slices = tuple(slice(None, None, int(sign)) for sign in matrix.sum(axis=1))
+            return axes, slices
+
+        return (relative.tobytes(), relative.T.tobytes(),
+                transform(a.T), transform(a), transform(-b))
+
     def key_check(self, key):
-
-        # for robustness
-        if self.nfv_pool is None:
-            self.nfv_pool = {}
-
-        # Memory copy?
-        # 
-        trial1 = self.nfv_pool.get(key, False)
-
-        # nfv(A,B) = -nfv(B,A)
-        # orientation needs to switch also with 
-        mirrow_key =  (key[2],key[3],key[0],key[1])
-        trial2 = self.nfv_pool.get(mirrow_key, False)
-
-        trial2 = False
-
-        # print(self.nfv_pool)
-        # print("trail1 is", trial1)
-        # print("trail2 is", trial2)
-
-        if isinstance(trial1,bool) and isinstance(trial2,bool) :
-        # can't find the exactly same key
-
-            orien1 = key[1]
-            orien2 = key[3]
-
-            axis1, degree1 = orien1.split("_")
-            axis2, degree2 = orien2.split("_")
-
-            degree1 = int(degree1)
-            degree2 = int(degree2)
-
-            if axis1 != axis2:
-                # if two objects don't rotate on the same axis, can't do anything
+        a, first, b, second = key
+        relative, inverse, _, forward, reverse = self._frames(first, second)
+        mask = self.nfv_pool.get((a, b, relative))
+        if mask is None:
+            # Swapping pieces negates the difference and changes the base frame.
+            mask = self.nfv_pool.get((b, a, inverse))
+            if mask is None:
                 return {"nfv_type": "no_nfv"}
-                
-            else:
-                # if two object rotate on the same axis, then we consider if we can find their nfv by rotating nfv
+            forward = reverse
+        axes, slices = forward
+        return {"nfv_type": "have_nfv", "nfv_array": mask.transpose(axes)[slices]}
 
-                # check if there is same pair or mirrow pair
-                target_key = (key[0], '??', key[2], '??')   
-                target_key_mirror = (key[2], '??', key[0], '??')   
-
-                matched_keys = [k for k in self.nfv_pool if k[0] == target_key[0] and k[2] == target_key[2]]
-                matched_keys_mirror = [k for k in self.nfv_pool if k[0] == target_key_mirror[0] and k[2] == target_key_mirror[2]]
-
-
-                if matched_keys == [] and matched_keys_mirror == []:
-                    # don't consider any same pairs before
-                    return {"nfv_type": "no_nfv"}
-                
-                elif matched_keys != []:
-                    # if we calculate same pairs before
-                    equal_rotate_list = []
-                    tem_degree1 = degree1
-                    tem_degree2 = degree2
-
-                    # generate three equvalent rotation candidates
-                    # we need to check if there is any pair have these rotation
-                    for each_step in range(3):
-                        tem_degree1 += 90
-                        tem_degree2 += 90
-                        if tem_degree1 > 300:
-                            tem_degree1 = 0
-                        elif tem_degree2 > 300:
-                            tem_degree2 = 0
-                        equal_rotate_list.append((tem_degree1,tem_degree2))
-
-                    # if there is the same pair of item was calculated, and they are rotated on the same axis.
-                    for each_common_key in matched_keys:
-
-                        if (each_common_key[1], each_common_key[3]) in equal_rotate_list:
-                            # when needed nfv has a larger rotate degree, can rotate the existing nfv directly
-                            rotate_degree =  min(degree1, degree2) - min(each_common_key[1], each_common_key[3])
-
-                            if rotate_degree < 0: 
-                                # if the nfv in the pool has a larger degree of rotation
-                                rotate_degree = rotate_degree + 360
- 
-
-                            return {"nfv_type": "rotate_nfv", "now_key":(key[0], each_common_key[1], key[2], each_common_key[3]), "rotate_info": axis1 + str(rotate_degree)}
-                        
-                        else:
-                            pass
-
-                elif matched_keys_mirror != []:
-                    # if we calculate same pairs before
-                    equal_rotate_list = []
-
-                    # As it is the mirror pair, their rotations are needed to be modified
-                    tem_degree1 = degree2
-                    tem_degree2 = degree1
-
-                    # generate three equvalent rotation candidates
-                    # we need to check if there is any pair have these rotation
-                    for each_step in range(3):
-                        tem_degree1 += 90
-                        tem_degree2 += 90
-                        if tem_degree1 > 300:
-                            tem_degree1 = 0
-                        elif tem_degree2 > 300:
-                            tem_degree2 = 0
-
-                        # this list rotation is mirrowed
-                        equal_rotate_list.append((tem_degree1,tem_degree2))
-
-                    # if there is the same pair of item was calculated, and they are rotated on the same axis.
-                    for each_common_key in matched_keys_mirror:
-
-                        if (each_common_key[1], each_common_key[3]) in equal_rotate_list:
-                            # when needed nfv has a larger rotate degree, can rotate the existing nfv directly
-                            rotate_degree =  min(degree1, degree2) - min(each_common_key[1], each_common_key[3])
-
-                            if rotate_degree < 0: 
-                                # if the nfv in the pool has a larger degree of rotation
-                                rotate_degree = rotate_degree + 360
-
-                            return {"nfv_type": "rotate_nfv", "now_key":(key[2], each_common_key[1], key[0], each_common_key[3]), "rotate_info": axis1 + str(rotate_degree)}
-                        
-                        else:
-                            pass
-                            
-                    
-            return {"nfv_type": "no_nfv"}
-
-        
-        else:
-            # if there is an existing nfv with the exactly same key in the pool
-            # print("Same nfv Found")
-
-            if isinstance(trial1, bool):
-                # print("A mirrow key is found")
-                trial2 = np.flip(trial2,axis=2)
-                return {"nfv_type": "have_nfv", "nfv_array": trial2}
-            
-            else:
-                return {"nfv_type": "have_nfv", "nfv_array": trial1}
-            
-    # @profile
     def retrieve_nfv(self, fixed_info, ongoing_info):
-    
-        # =======================================================================================
-        # key --      value                     --    value example
-        # =======================================================================================
-        # "array"     -- current 3D binary array        --    np.array((0 0 0),(1,1,1)...) (np array)     
-        # "translation"     -- translation (for retrieve nfv) --    (11,13,67) (tuple)
-        # "orientation"     -- orientation (for retrieve nfv) --    "x_180" (string)
-        # "bin_position"     -- bin position                   --    5 (6 th bin) (int)
-        # "volume"     -- volume after filling holes     --    800 (int)
-        # "radio"     -- radioactivity                  --    1100 (float)
-        # "piece_type"     -- piece type (for retrieve nfv)  --    777 (a number represents a group of item) (int)
-        # =======================================================================================
-
-        # retrieve the nfv out
-        # Key: (obj1_type, obj2_type, obj1_orien, obj2_orien)
-        # obj1 and obj2 here need to be normalised
-        
-        # fixed_packing_position = fixed_info["translation"]
-
-        # Create the key and retrieve the NFP from the dictionary
         key = self.get_nfv_key(fixed_info, ongoing_info)
-
-        # check the key in the dict
-        flag = self.key_check(key)
-
+        result = self.key_check(key)
         self.all_nfv_cal += 1
-
-        if flag["nfv_type"] == "no_nfv":
-            # print(f"NFP not found for key {key}, a new NFV need to be calculated and stored.")
-
-            # no nfv, get a new nfv and store,  get the original nfv
-            nfv = self.pre_get_nfv_gpu(fixed_info, ongoing_info)
-            self.val_nfv_cal += 1
-            self.store_nfv(key, nfv) # no return value, direct call function
-
-        # elif flag["nfv_type"] == "rotate_nfv":
-
-        #     print("A rotatable nfv is found")
-        #     # need key and rotation degree
-        #     now_key = flag["now_key"]
-        #     orientation = flag["rotate_info"]
-
-        #     nfv_tem =  self.nfv_pool.get(now_key, None)
-        #     rotate_axes, angle = orientation.split("_")
-        #     angle = int(angle)
-
-        #     nfv = rotate_voxel(nfv_tem, angle, rotate_axes)
-
-        elif flag["nfv_type"] == "have_nfv":
-            # print("A existing nfv is found")
-            # read the first and the only element from the key of dict
-            nfv = flag["nfv_array"]
+        if result["nfv_type"] == "have_nfv":
             self.rep_nfv_cal += 1
+            return result["nfv_array"]
+        mask = self.pre_get_nfv_gpu(fixed_info, ongoing_info)
+        self.store_nfv(key, mask)
+        self.val_nfv_cal += 1
+        return mask
 
-        else:
-            print("Error! No such a nfv_type")
-
-        # =======================================================================
-        # original version
-        # Translate the original nfv to the right position depending on the fixed object position
-        # this shape is (x1+2*x2, y1+2*y2, z1+2*z2)
-        # current_shape = np.shape(nfv)
-
-        # # visualize_single_object(nfv,np.shape(nfv))
-
-        # # make current_shape same size of container or larger size
-        # pad_x_after1 = max(container_size[0] - current_shape[0], 0)
-        # pad_y_after1 = max(container_size[1] - current_shape[1], 0)
-        # pad_z_after1 = max(container_size[2] - current_shape[2], 0)
-        
-
-        # x1,y1,z1 = aabb_rotate(ongoing_info["aabb"],ongoing_info["orientation"])
-        # # x1,y1,z1 = get_bounding_box(ongoing_info["array"])
-
-        # # translation coordinate for the nfv, original nfv is equvalente when fixed is at (x1,y1,z1)
-        # steps = (fixed_packing_position[0]-x1, fixed_packing_position[1]-y1, fixed_packing_position[2]-z1)
-
-        # x, y, z = nfv.shape
-        
-        # # make sure all dimensions are larger or equal than the bin size
-        # nfv_new = np.zeros((x + pad_x_after1,
-        #                     y + pad_y_after1,
-        #                     z + pad_z_after1), dtype=nfv.dtype)
-        
-        # nfv_new[:x, :y, :z] = nfv
-        
-        # nfv = nfv_new
-
-        # # make sure all dimensions are larger or equal than the bin size
-        # # nfv = np.pad(
-        # #     nfv,
-        # #     pad_width=((0, pad_x_after1),
-        # #                 (0, pad_y_after1),
-        # #                 (0, pad_z_after1)),
-
-        # #     mode='constant',
-        # #     constant_values=0)
-
-        # # # add more space for translating NFV to the right position.
-        # # pad_x_before = max(-steps[0], 0)
-        # # pad_x_after2 = max(steps[0], 0)
-        
-        # # pad_y_before = max(-steps[1], 0)
-        # # pad_y_after2 = max(steps[1], 0)
-        
-        # # pad_z_before = max(-steps[2], 0)
-        # # pad_z_after2 = max(steps[2], 0)
-        # # # print("nfv shape", current_shape)
-
-        # # # fill enough space
-        # # nfv = np.pad(
-        # #     nfv,
-        # #     pad_width=((pad_x_before, max(pad_x_after1,pad_x_after2)),
-        # #                 (pad_y_before, max(pad_y_after1,pad_y_after2)),
-        # #                 (pad_z_before, max(pad_z_after1,pad_z_after2))),
-
-        # #     mode='constant',
-        # #     constant_values=0)
-
-
-        # nfv = translate_voxel_quick(nfv, steps)
-
-        # # print("Translation steps are, ", steps)
-
-
-        # # # tailor the size to the shape of container
-        # # start_x = max(0, min(pad_x_before, nfv.shape[0] - container_size[0]))
-        # # start_y = max(0, min(pad_y_before, nfv.shape[1] - container_size[1]))
-        # # start_z = max(0, min(pad_z_before, nfv.shape[2] - container_size[2]))
-
-        # # nfv = nfv[
-        # #     start_x : start_x + container_size[0],
-        # #     start_y : start_y + container_size[1],
-        # #     start_z : start_z + container_size[2]
-        # # ]
-        # # visualize_single_object(nfv,np.shape(nfv))
-
-        # nfv = nfv[
-        #     : container_size[0],
-        #     : container_size[1],
-        #     : container_size[2]
-        # ]
-        # =======================================================================
-
-        return nfv
-    
-    def store_nfv(self, key, NFV):
-        if len(self.nfv_pool) >= self.max_size:
+    def store_nfv(self, key, mask):
+        if self.max_size <= 0:
+            return
+        a, first, b, second = key
+        relative, _, (axes, slices), _, _ = self._frames(first, second)
+        # Store in the fixed piece's local frame, independent of absolute pose.
+        key = (a, b, relative)
+        mask = mask.transpose(axes)[slices]
+        if key not in self.nfv_pool and len(self.nfv_pool) >= self.max_size:
             self.nfv_pool.pop(next(iter(self.nfv_pool)))
-        self.nfv_pool[key] = NFV
+        self.nfv_pool[key] = mask
+
+    def layout_nfv(self, layout, moving, shape):
+        result = np.zeros(shape, dtype=bool)
+        extent = aabb_rotate(moving["aabb"], moving["orientation"])
+        for fixed in layout:
+            mask = self.retrieve_nfv(fixed, moving)
+            offset = tuple(int(p) - int(n) + 1 for p, n in zip(fixed["translation"], extent))
+            insert_add(result, mask, offset)
+        return result
 
     def __str__(self):
-        print (f"Now, NFV_pool has {len(self.nfv_pool)} pairs of NFV")
-         
+        return f"NFV_pool has {len(self.nfv_pool)} pairs of NFV"
 
 
 class IFV_POOL():
@@ -633,9 +401,9 @@ def accessibility_check(ongoing_info, nfv, ifv, container_size):
     st = np.zeros((3,3,3), dtype=np.uint8)
 
     st[1,1,1] = 1
-    st[0,1,1] = st[2,1,1] = 1  # ±x
-    st[1,0,1] = st[1,2,1] = 1  # ±y
-    st[1,1,0] = st[1,1,2] = 1  # ±z
+    st[0,1,1] = st[2,1,1] = 1  # Ãƒâ€šÃ‚Â±x
+    st[1,0,1] = st[1,2,1] = 1  # Ãƒâ€šÃ‚Â±y
+    st[1,1,0] = st[1,1,2] = 1  # Ãƒâ€šÃ‚Â±z
 
     # aabb  = ongoing_info["aabb"]
     aabb_x, aabb_y, aabb_z = aabb_rotate(ongoing_info["aabb"],ongoing_info["orientation"])
@@ -657,7 +425,7 @@ def accessibility_check(ongoing_info, nfv, ifv, container_size):
 
     seeds = top_mask & all_feasible_region
 
-    # binary flooding， when it reach 0, it will stop
+    # binary floodingÃƒÂ¯Ã‚Â¼Ã…â€™ when it reach 0, it will stop
     reachable = binary_propagation(input=seeds, structure=st, mask=all_feasible_region)
    
     if not reachable.any():  
@@ -695,46 +463,12 @@ def get_feasible_boundary_rigorous_acces(fixed, fixed_info, ongoing_info, contai
 
     H_larger =  H + z1 - 1
 
-    # if flag_NFV_POOL: 
-    #     # if use NFV_pool 
-        
-    #     nfv = np.zeros((L,W, H_larger), dtype=bool)
-    #     # tem_list = []
-
-    #     for each_packed_object_info in fixed_info:
-
-    #         fixed_packing_position = each_packed_object_info["translation"]
-        
-    #         #check_nfv_0 = time.time()
-    #         original_nfv = nfv_pool.retrieve_nfv(each_packed_object_info, ongoing_info)
-            
-            
-    #         steps = (fixed_packing_position[0]-x1, fixed_packing_position[1]-y1, fixed_packing_position[2]-z1)
-
-    #         # insert nfv on the right position
-    #         nfv = insert_add(nfv, original_nfv, steps)
-
-    # else: 
-    # if not use NFV_pool
-    L_bc, W_bc, H_bc = get_bounding_box_njit_translation(fixed)
-    # max_x, max_y, max_z = get_max_translation_nfv(ongoing_info, (L,W, H_larger)) 
-    # # # max_x, max_y, max_z = get_max_translation_njit(ongoing_info["array"])
-
-    # range_x = min(max_x, L_bc)
-    # range_y = min(max_y, W_bc)
-    # range_z = min(max_z, H_bc)
-
-    # # # check_nfv_0 = time.time()
-    # nfv_larger = get_nfv_gpu(fixed, ongoing_info["array"], (L,W, H_larger), (range_x,range_y,range_z))
-
-    max_x, max_y, max_z = get_max_translation_nfv(ongoing_info, container_size) 
-    # # max_x, max_y, max_z = get_max_translation_njit(ongoing_info["array"])
-
-    range_x = min(max_x, L_bc)
-    range_y = min(max_y, W_bc)
-    range_z = min(max_z, H_bc)
-
-    nfv_original = get_nfv_gpu(fixed, ongoing_info["array"], container_size, (range_x,range_y,range_z))
+    if flag_NFV_POOL:
+        nfv_original = nfv_pool.layout_nfv(fixed_info, ongoing_info, container_size)
+    else:
+        bounds = get_bounding_box_njit_translation(fixed)
+        # Dilation also needs collisions just outside the feasible placement box.
+        nfv_original = get_nfv_gpu(fixed, ongoing_info["array"], container_size, bounds)
 
     nfv_larger = np.pad(nfv_original, (
                             (0, 0),  
@@ -808,7 +542,7 @@ def get_feasible_boundary(fixed, fixed_info, ongoing_info, container_size, conta
     get a hollow alternative packing area 
     NFV is an *infeasible region*
     NFV* is the supplement of NFV in container 
-    (NFV* ∩ ifv) ∩ bounding_box of fixed object (this is because we only pack the reference voxel in the bounding box)
+    (NFV* ÃƒÂ¢Ã‹â€ Ã‚Â© ifv) ÃƒÂ¢Ã‹â€ Ã‚Â© bounding_box of fixed object (this is because we only pack the reference voxel in the bounding box)
     
     Args:
         fixed (_type_): a list containing, they are INFO
@@ -835,63 +569,12 @@ def get_feasible_boundary(fixed, fixed_info, ongoing_info, container_size, conta
     # overall_nfv_time = 0
 
     # ============================================================
-    # binary_dilation(NFV) - NFV ∩ ifv) ∩ bounding_box
-    if flag_NFV_POOL == True: 
-
-        nfv = np.zeros(container_size, dtype=bool)
-        # tem_list = []
-
-        for each_packed_object_info in fixed_info:
-
-            fixed_packing_position = each_packed_object_info["translation"]
-        
-            #check_nfv_0 = time.time()
-            original_nfv = nfv_pool.retrieve_nfv(each_packed_object_info, ongoing_info)
-            
-            x1,y1,z1 = aabb_rotate(ongoing_info["aabb"],ongoing_info["orientation"])
-            steps = (fixed_packing_position[0]-x1, fixed_packing_position[1]-y1, fixed_packing_position[2]-z1)
-
-            # insert nfv on the right position
-            nfv = insert_add(nfv, original_nfv, steps)
-
-    # nfv = (nfv != 0)  # transfer back to bool 
-
-        # print(each_packed_object_info)
-        # L_bc, W_bc, H_bc = get_bounding_box_njit_translation(each_packed_object_info["array"])
-        # max_x, max_y, max_z = get_max_translation_njit(ongoing_info["array"]
-
-        # # to calculate range x y z for NFV
-        # calculations = (min(max_x, L_bc),min(max_y, W_bc),min(max_z, H_bc))
-
-        # tem = get_nfv_gpu(each_packed_object_info, ongoing_info, container_size, calculations)
-        # nfv_pool[(each_packed_object_info["piece_type"], each_packed_object_info["orientation"], ongoing_info["piece_type"], ongoing_info["orientation"])] = \
-        # nfv_pool.get((each_packed_object_info["piece_type"], each_packed_object_info["orientation"], ongoing_info["piece_type"], ongoing_info["orientation"]),0) + 1
-
-
-        # check_nfv_1 = time.time()
-        # visualize_single_object(tem,np.shape(tem))
-        # call_nfv_gpu_time += 1
-        # tem_list.append(tem)
-
-        # nfv |= tem # np.logical_or(nfv, tem, out=nfv)
-
-    # nfv = np.logical_or.reduce(tem_list).astype(int) # one calculation for the union of all nfvs
-
-    # # ===============================================================
-    # # L_bc, W_bc, H_bc = get_bounding_box_np(fixed)
+    # binary_dilation(NFV) - NFV ÃƒÂ¢Ã‹â€ Ã‚Â© ifv) ÃƒÂ¢Ã‹â€ Ã‚Â© bounding_box
+    if flag_NFV_POOL:
+        nfv = nfv_pool.layout_nfv(fixed_info, ongoing_info, container_size)
     else:
-        L_bc, W_bc, H_bc = get_bounding_box_njit_translation(fixed)
-        max_x, max_y, max_z = get_max_translation_nfv(ongoing_info, container_size) 
-
-        # # max_x, max_y, max_z = get_max_translation_njit(ongoing_info["array"])
-
-        range_x = min(max_x, L_bc)
-        range_y = min(max_y, W_bc)
-        range_z = min(max_z, H_bc)
-
-    
-        # # check_nfv_0 = time.time()
-        nfv = get_nfv_gpu(fixed, ongoing_info["array"], container_size, (range_x,range_y,range_z))    # fixed layout here is a merged partial solution
+        bounds = get_bounding_box_njit_translation(fixed)
+        nfv = get_nfv_gpu(fixed, ongoing_info["array"], container_size, bounds)
     # check_nfv_1 = time.time()
 
     # call_nfv_gpu_time += 1
@@ -1044,28 +727,44 @@ def translate_voxel_roll(voxel_data, steps):
 
     return translated_data
 
+def axes_for_degree(orientation, degree):
+    # Compound labels encode a sequence of positive quarter turns, e.g. xy_90.
+    return [axis for axis in orientation[1] if len(axis) == 1 or degree == 90]
+
+
+def orientation_options():
+    """Return the CA degree/axis configuration and matching ILS labels."""
+    axes = list("xyz")
+    options = ([0, 90, 180, 270], axes)
+    labels = ["x_0"] + [f"{a}_{d}" for d in options[0][1:] for a in axes]
+    seen = {NFV_POOL._rotation(label).tobytes() for label in labels}
+    # Traverse the rotation group using x, y and z quarter turns.
+    queue = [""]
+    visited = set()
+    for word in queue:
+        for axis in "xyz":
+            candidate = word + axis
+            label = candidate + "_90"
+            key = NFV_POOL._rotation(label).tobytes()
+            if key in visited:
+                continue
+            visited.add(key)
+            queue.append(candidate)
+            if key not in seen:
+                seen.add(key)
+                axes.append(candidate)
+                labels.append(label)
+    return options, labels
+
+
 def rotate_voxel(voxel_data, angle, rotate_axes):
-    
-    # angle is the rotation angle, axes defines the plane of rotation (default: y-z plane)
-    # will move item to (0,0,0) as default in the output. 
-    if angle == 0: 
+    if angle == 0:
         return voxel_data
-    
-    else:
-        if rotate_axes  == 'x':
-            _axes = (1,2)
-        elif rotate_axes == 'y':
-            _axes = (0,2)
-        elif rotate_axes == "z":
-            _axes = (0,1)
-        else:
-            print("Error in axes name, use lower case x,y,z!")
-            
-        rotated_data = np.rot90(voxel_data, int(angle/90), axes=_axes)
-        rotated_data = normalised(rotated_data)
-        
-        return rotated_data
-   
+    for axis in rotate_axes:
+        voxel_data = np.rot90(voxel_data, int(angle) // 90, axes=NFV_POOL.planes[axis])
+    return normalised(voxel_data)
+
+
 def add_more_space(data,space_length):
     # add space_length in three dimensions
     # it defines the size of container 
@@ -1216,35 +915,6 @@ def get_bounding_box_njit_translation(shapes):
 
 #     return max_x - min_x  + 1, max_y - min_y + 1, max_z - min_z + 1
 
-def get_max_translation_nfv(shapes, container_size):
-    """
-    max allowable translation in the container
-    """
- 
-    x_vals, y_vals, z_vals = np.nonzero(shapes["array"]) 
-
-    # if len(x_vals) == 0:
-    #     return 0, 0, 0
-    
-    max_x_shape, max_y_shape, max_z_shape = x_vals[0], y_vals[0], z_vals[0]
-
-    # for i in range(len(x_vals)):
-    #     if x_vals[i] > max_x_shape:
-    #         max_x_shape = x_vals[i]
-    #     if y_vals[i] > max_y_shape:
-    #         max_y_shape = y_vals[i]
-    #     if z_vals[i] > max_z_shape:
-    #         max_z_shape = z_vals[i]
-
-    # aabb = shapes["aabb"]
-    # trans = shapes["translation"]
-
-    delta_x = container_size[0] - max_x_shape
-    delta_y = container_size[1] - max_y_shape
-    delta_z = container_size[2] - max_z_shape
-
-    return delta_x, delta_y, delta_z
-
 @njit
 def get_max_translation_njit(shapes):
     """
@@ -1341,7 +1011,7 @@ def get_nfv_gpu(fixed, ongoing, dimension, calculations):
     
     num_voxels_ongoing = np.count_nonzero(ongoing)
 
-    ongoing_indices = np.column_stack(np.nonzero(ongoing)).astype(np.int8)
+    ongoing_indices = np.column_stack(np.nonzero(ongoing)).astype(np.int32)
     # ongoing_indices = np.ascontiguousarray(ongoing_indices) 
     
     ongoing_gpu = cuda.to_device(ongoing_indices)
@@ -1841,32 +1511,5 @@ def visualize_single_object(voxel_data, container_size):
 
 
 def aabb_rotate(original_aabb, new_orien):
-    """
-    Generate new aabb after rotation
-    """
-    new_axis, new_degree = new_orien.split("_") 
-
-    if int(new_degree) == 180 or int(new_degree) == 0: 
-
-        return original_aabb
-    
-    else: 
-
-        if new_axis == "x": 
-            # print("reading",(original_aabb[0],original_aabb[2],original_aabb[1]))
-            # exit(-1)
-            # print((x2,y2,z2))
-            return (original_aabb[0],original_aabb[2],original_aabb[1])
-        
-        elif new_axis == "y": 
-            # print((original_aabb[2],original_aabb[1],original_aabb[0]))
-            # exit(-1)
-            return (original_aabb[2],original_aabb[1],original_aabb[0])
-        
-        elif new_axis == "z": 
-            # print((original_aabb[1],original_aabb[0],original_aabb[2]))
-            # exit(-1)
-            return (original_aabb[1],original_aabb[0],original_aabb[2])
-        
-        else:
-            raise ValueError
+    order = np.abs(NFV_POOL._rotation(new_orien)).argmax(axis=1)
+    return tuple(original_aabb[i] for i in order)

@@ -18,7 +18,7 @@ import binvox_rw
 from ca_parameters import best_ca_parameters
 # from iter_local_search import iter_local_search, bin_lower_bound, pieces_selection_ls
 from new_ILS_southampton import improved_ILS, ILS_from_the_first_piece, GRASP, GRASP_ILS, improved_GRASP
-from function_lib import save_voxel_model, NFV_POOL, IFV_POOL, get_bounding_box
+from function_lib import orientation_options, save_voxel_model, NFV_POOL, IFV_POOL, get_bounding_box
 
 def voxel_volume(voxel_data):
     voxel_data = binary_fill_holes(voxel_data)
@@ -441,7 +441,7 @@ def load_instance(instance_id, input_dir="../instances"):
 def testing(list_datasets_name, seq_seed_list, ALG_list, container_shape_list,
             *, experiment_iterations=1000, experiment_time=360000,
             experiment_kick_trigger=120, visualisation=False,
-            selection_ranges=None, nesting_strategies=None, rcl_tolerance=0.10, piece_seed=101, position_seed=202, rcl_observer=None):
+            selection_ranges=None, nesting_strategies=None, rcl_tolerance=0.10, piece_seed=101, position_seed=202, rcl_observer=None, use_nfv_pool=False, ls_limit=None):
 
     # =======================================================================================
     # key --      value                     --    value example
@@ -455,23 +455,8 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_shape_list,
     # "piece_type"     -- piece type (for retrieve nfv)  --    777 (a number represents a group of item) (int)
     # =======================================================================================
 
-    orientations = ([0,90,180,270],["x","y","z"]) # this is for constructive algorithm
-    # orientations = ([0],["x"])
-
-    ils_orientations = ([0,90,180,270],['x','y','z']) # this is for metaheuristic 
-    # orientations = ([0,90],["x"])
-
-    orientations_list = []
-
-    for each_degree in ils_orientations[0]:
-
-        if each_degree == 0:
-            orientations_list.append("x_0")
-
-        else: 
-            for each_axis in ils_orientations[1]:
-                tem_str = each_axis + "_" + str(each_degree)
-                orientations_list.append(tem_str)
+    orientations, orientations_list = orientation_options()
+    ils_orientations = orientations
 
     name_list = list_datasets_name
     # list_datasets_name = ["chess", "engine", "liu", "Merged1_normal", "Merged2_normal","Merged3_normal",
@@ -532,7 +517,7 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_shape_list,
 
                                     # This can be done in a more realistic way! 
                                     
-                                    flag_NFV_POOL = False 
+                                    flag_NFV_POOL = use_nfv_pool
                                     # =================================================
                                     
                                     # ========================================================================
@@ -653,7 +638,7 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_shape_list,
                                                                                                                                                                     SCH_nesting_strategy, _evaluation, ALG,
                                                                                                                                                                     container_size, container_shape,
                                                                                                                                                                     iteration_limit= iteration_limit, time_limit=time_limit, kick_trigger_time=kick_trigger_time, 
-                                                                                                                                                                    kick_level=kick_level, flag_NFV_POOL=False, visualisation=visualisation, _TRACE=True, piece_seed=piece_seed, position_seed=position_seed)
+                                                                                                                                                                    kick_level=kick_level, flag_NFV_POOL=flag_NFV_POOL, ls_limit=ls_limit, visualisation=visualisation, _TRACE=True, piece_seed=piece_seed, position_seed=position_seed)
                                                                                                                                                                                                                     
                                                                                                                                                         # def ILS_from_the_first_piece(object_info, nfv_pool, max_radio, rho, orientations, ils_orientations, orientations_list,
                                                                                                                                                         #             packing_alg, selection_type, selection_range, accessible_check,
@@ -752,6 +737,7 @@ def testing(list_datasets_name, seq_seed_list, ALG_list, container_shape_list,
 def __main__():
     import argparse
     parser = argparse.ArgumentParser(description="Run packing algorithms, including GRASP and improved_GRASP.")
+    parser.add_argument("--nfv-pool", action="store_true")
     parser.add_argument("--dataset", default="chess")
     parser.add_argument("--shapes", nargs="+", choices=["cube", "cylinder"], default=["cube"])
     parser.add_argument("--algorithms", nargs="+", default=["fixed_CA", "ILS"],
@@ -761,6 +747,7 @@ def __main__():
     parser.add_argument("--pes", choices=["minimum_aabb_volume", "minimum_aabb_edges_len", "maximal_residual_box", "overlap_distance"])
     parser.add_argument("--rcl-tolerance", type=float, default=0.10)
     parser.add_argument("--seed", type=int, default=13)
+    parser.add_argument("--ls-limit", type=int, help="Count ILS local repacks only, excluding kicks. Overrides iteration and time limits.")
     parser.add_argument("--iterations", type=int, default=100)
     parser.add_argument("--time-limit", type=float, default=60)
     parser.add_argument("--kick-trigger", type=int, default=10)
@@ -768,14 +755,17 @@ def __main__():
     parser.add_argument("--visualisation", action="store_true")
     parser.add_argument("--output", default="../result/numerical/improved_ils_experiment.csv")
     args = parser.parse_args()
+    if args.ls_limit is not None and (args.ls_limit < 0 or set(args.algorithms) - {"fixed_CA", "ILS"}):
+        parser.error("--ls-limit requires a nonnegative value and fixed_CA or ILS")
     # Existing data loaders resolve relative paths from this test directory.
     os.chdir(os.path.dirname(os.path.abspath(__file__)))
     rows = testing([args.dataset], args.seeds or [args.seed], args.algorithms, args.shapes,
-                   experiment_iterations=args.iterations, experiment_time=args.time_limit,
+                   experiment_iterations=args.iterations if args.ls_limit is None else None,
+                   experiment_time=args.time_limit if args.ls_limit is None else None, ls_limit=args.ls_limit,
                    experiment_kick_trigger=args.kick_trigger, visualisation=args.visualisation,
                    selection_ranges=["bottom", "bottom_top", "all"] if args.full_matrix else ([args.selection_range] if args.selection_range else None),
                    nesting_strategies=["minimum_aabb_volume", "minimum_aabb_edges_len", "maximal_residual_box", "overlap_distance"] if args.full_matrix else ([args.pes] if args.pes else None),
-                   rcl_tolerance=args.rcl_tolerance)
+                   rcl_tolerance=args.rcl_tolerance, use_nfv_pool=args.nfv_pool)
     columns = ["dataset", "piece_count", "seed", "algorithm", "best_N", "best_U_star",
                "origin_N", "origin_U_star", "U_improvement_percent", "U_star_improvement_percent",
                "elapsed_seconds", "selection_range", "nesting_strategy"]

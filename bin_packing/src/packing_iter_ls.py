@@ -8,6 +8,7 @@ import line_profiler
 # import matplotlib.pyplot as plt
 # from mayavi import mlab
 # from mpl_toolkits.mplot3d import Axes3D
+from function_lib import axes_for_degree, rotate_voxel
 from SCH_iter_ls import SC_heuristic, score_position_pes
 # from function_lib import get_ifv
 from plotly.subplots import make_subplots
@@ -53,31 +54,6 @@ def translate_voxel(voxel_data, steps):
     return translated_data
 
 # 2. Rotation function - rotate the voxel array by a specified angle, rotate by x axis (1,2)  y axis  (0,2)  z axis (0,1)
-def rotate_voxel(voxel_data, angle, rotate_axes):
-    
-    # angle is the rotation angle, axes defines the plane of rotation (default: y-z plane)
-    # will move item to (0,0,0) as default in the output. 
-    if angle == 0: 
-        return voxel_data
-    
-    else:
-        if rotate_axes  == 'x':
-            _axes = (1,2)
-        elif rotate_axes == 'y':
-            _axes = (0,2)
-        elif rotate_axes == "z":
-            _axes = (0,1)
-        else:
-            print("Error in axes name, use lower case x,y,z!")
-
-        # def rot90(m, k=1, axes=(0, 1)):
-        # normalised_data = normalised(voxel_data)
-
-        rotated_data = np.rot90(voxel_data, k = int(angle/90), axes=_axes) # rot90 won't lose metrix info
-        normalised_data = normalised(rotated_data)
-
-        return normalised_data
-
 def add_more_space(data,space_length):
     # add space_length in three dimensions
     # it defines the size of container 
@@ -360,7 +336,7 @@ def open_a_new_bin(ifv_pool, current_layout, topos_layout, orientation, each_obj
         trace(f"Try next degree {each_degree}")
         if each_degree != 0: 
             # if we rotate it 
-            for each_axis in orientation[1]:
+            for each_axis in axes_for_degree(orientation, each_degree):
                 orientation_str = each_axis + '_' + str(each_degree)
                 trace(f"Try next axis {each_axis}")
                 # for each orientation of the object       
@@ -469,7 +445,7 @@ def open_a_new_bin(ifv_pool, current_layout, topos_layout, orientation, each_obj
 #         trace(f"Try next degree {each_degree}")
 #         if each_degree != 0: 
 #             # if we rotate it 
-#             for each_axis in orientation[1]:
+#             for each_axis in axes_for_degree(orientation, each_degree):
 #                 orientation_str = each_axis + '_' + str(each_degree)
 #                 trace(f"Try next axis {each_axis}")
 #                 # for each orientation of the object       
@@ -562,7 +538,7 @@ def back_to_origin(object_info):
         return object_info["array"]
     
     # origin_array = rotate_voxel(object_info["array"], 360-int(degree), axis)
-    return rotate_voxel(object_info["array"], 360-int(degree), axis)
+    return rotate_voxel(object_info["array"], 360-int(degree), axis[::-1])
     # this is normalised 
 
 
@@ -687,7 +663,7 @@ def packing_3D_voxel_lookback(original_object_info_total, nfv_pool,
                             # if we rotate it 
                             # trace(f"Try next degree {each_degree}")
                             
-                            for each_axis in orientation[1]:
+                            for each_axis in axes_for_degree(orientation, each_degree):
                                 # orientation_str = each_axis + "_" + str(each_degree)
                                 
                                 trace(f"Try next axis {each_axis}")
@@ -864,7 +840,7 @@ def packing_3D_voxel_lookback(original_object_info_total, nfv_pool,
                             if each_degree != 0: 
                                 # if we rotate it 
                                 
-                                for each_axis in orientation[1]:
+                                for each_axis in axes_for_degree(orientation, each_degree):
                                     trace(f"Try next axis {each_axis}")
                                     # orientation_str = each_axis + "_" + str(each_degree)
                                     # for each orientation of the object
@@ -969,7 +945,7 @@ def packing_3D_voxel_lookback(original_object_info_total, nfv_pool,
                                 # if we rotate it 
                                 # trace(f"Try next degree {each_degree}")
                                 
-                                for each_axis in orientation[1]:
+                                for each_axis in axes_for_degree(orientation, each_degree):
                                     trace(f"Try next axis {each_axis}")
                                     # for each orientation of the object
 
@@ -2555,7 +2531,7 @@ def kick_repacking(original_object_info_total, nfv_pool, ifv_pool, orientation, 
                             # if we rotate it 
                             # trace(f"Try next degree {each_degree}")
                             
-                            for each_axis in orientation[1]:
+                            for each_axis in axes_for_degree(orientation, each_degree):
 
                                 # orientation_str = each_axis + "_" + str(each_degree)
                                 
@@ -2707,7 +2683,7 @@ def kick_repacking(original_object_info_total, nfv_pool, ifv_pool, orientation, 
                             if each_degree != 0: 
                                 # if we rotate it 
                                 
-                                for each_axis in orientation[1]:
+                                for each_axis in axes_for_degree(orientation, each_degree):
                                     trace(f"Try next axis {each_axis}")
                                     # for each orientation of the object
 
@@ -2798,7 +2774,7 @@ def kick_repacking(original_object_info_total, nfv_pool, ifv_pool, orientation, 
                                 # if we rotate it 
                                 # trace(f"Try next degree {each_degree}")
                                 
-                                for each_axis in orientation[1]:
+                                for each_axis in axes_for_degree(orientation, each_degree):
                                     trace(f"Try next axis {each_axis}")
                                     # for each orientation of the object
                                     # orientation_str = each_axis + "_" + str(each_degree)
