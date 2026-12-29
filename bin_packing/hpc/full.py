@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 TABLE = ROOT / "result/Table_6_full_comparison_raw.csv"
 ALGS = ("CA", "improved_ILS", "improved_GRASP", "improved_GRASP_ILS")
+PROTOCOL = "piece-trials-v2"
+UNCHANGED = ("CA", "improved_GRASP")
 KEY = ("dataset", "bin_shape", "sequence_seed", "weight_level", "radiation_level")
 
 
@@ -96,7 +98,7 @@ def prepare(args):
         rows.extend([dict(r,pool=False) for r in rows if r["dataset"]=="engine"])
     rows.sort(key=lambda r:(r["dataset"],r["bin_shape"],r["sequence_seed"],r["weight_level"],
                             r["radiation_level"],not r["pool"],ALGS.index(r["algorithm"])))
-    config = dict(poses=args.poses, seconds=args.seconds, kick=args.kick, smoke=args.smoke,
+    config = dict(protocol=PROTOCOL, poses=args.poses, seconds=args.seconds, kick=args.kick, smoke=args.smoke,
                   engine=args.engine, pool_size=args.pool_size, tasks=rows)
     config["id"] = hashlib.sha256(json.dumps(config,sort_keys=True).encode()).hexdigest()
     out.mkdir(parents=True,exist_ok=True)
@@ -194,7 +196,8 @@ def solve(plan,r):
     if algname=="improved_ILS":
         kw.update(ALG="ILS",iteration_limit=None)
     if algname in ("improved_ILS","improved_GRASP_ILS"):
-        kw.update(kick_trigger_time=kick,kick_level="large")
+        kw.update(kick_trigger_time=kick,kick_level="large",
+                  trial_observer=lambda: counts.update(["piece_trials"]))
     if "GRASP" in algname:
         kw.update(rcl_tolerance=0.10,alpha=1,restart_limit=None)
     if algname=="improved_GRASP_ILS":
@@ -212,6 +215,7 @@ def solve(plan,r):
     return dict(M=int(result[0]),U=float(result[1]),U_star=float(result[2]),
                 M_minus_U_star=float(result[0]-result[2]),VACS=float((result[0]-result[2])*volume),
                 algorithm_time_s=elapsed,weight_capacity=weight,radiation_capacity=radio,
+                piece_trials=counts["piece_trials"] if algname not in UNCHANGED else None,
                 construction=counts["construction"],ls=counts["ls"],kicks=counts["kick"],
                 kick_threshold=kw.get("kick_trigger_time"),queries=pool.all_nfv_cal,
                 hits=pool.rep_nfv_cal,misses=pool.val_nfv_cal,placements=placements,
@@ -247,7 +251,7 @@ def collect(out,p):
             missing.append(i)
             continue
         v.pop("placements")
-        row=dict(index=i,**r,**v)
+        row=dict(index=i,**r,**v,source_id=json.loads((out/"results"/f"{i}.json").read_text(encoding="utf8")).get("source_id",p["id"]))
         rows.append(row)
         key=tuple(r[k] for k in KEY)+(r["pool"],)
         if r["algorithm"]=="CA":
@@ -272,13 +276,15 @@ def submit(a,p):
     import shlex
     out=a.out
     pending=[i for i in range(len(p["tasks"])) if not read_result(out,p,i)]
+    if a.ils_only:
+        pending=[i for i in pending if p["tasks"][i]["algorithm"] not in UNCHANGED]
     print("Pending",len(pending))
     previous=None
     for start in range(0,len(pending),450):
         ids=pending[start:start+450]
         path=out/("indices-"+hashlib.sha256(str(ids).encode()).hexdigest()[:16]+".json")
         save(path,ids)
-        cmd=["sbatch","--parsable","--job-name=T6pool","--partition="+a.partition,
+        cmd=["sbatch","--parsable","--job-name=T6trial","--partition="+a.partition,
              "--gres=gpu:1","--cpus-per-task=4","--mem=48G","--time=02:00:00",
              "--output="+str(out/"logs/%A_%a.log"),f"--array=0-{len(ids)-1}%{a.parallel}"]
         if previous:
@@ -293,10 +299,31 @@ def submit(a,p):
             print("Submitted",previous,flush=True)
 
 
+def reuse(out, plan, source):
+    # Only accept an exact match to the original plan, including task order and seeds.
+    old = json.loads((source/"plan.json").read_text(encoding="utf8"))
+    expected = {k:v for k,v in plan.items() if k not in ("protocol","id")}
+    expected["id"] = hashlib.sha256(json.dumps(expected,sort_keys=True).encode()).hexdigest()
+    require(old == expected, "Incompatible source plan")
+    imported = 0
+    for i,task in enumerate(plan["tasks"]):
+        if task["algorithm"] not in UNCHANGED or read_result(out,plan,i):
+            continue
+        result = read_result(source,old,i)
+        if result:
+            result["piece_trials"] = None
+            save(out/"results"/f"{i}.json",dict(id=plan["id"],task=task,
+                 source_id=old["id"],result=result))
+            imported += 1
+    print("Imported",imported,"validated CA/GRASP results")
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("action",choices=["prepare","submit","worker","collect"])
     parser.add_argument("out",type=Path)
+    parser.add_argument("--reuse",type=Path)
+    parser.add_argument("--ils-only",action="store_true")
     parser.add_argument("--smoke",action="store_true")
     parser.add_argument("--parallel",type=int,default=6)
     parser.add_argument("--partition",default="gpu")
@@ -309,8 +336,11 @@ def main():
         a.poses,a.engine,a.kick,a.pool_size=10,"on","original",3000
         a.seconds=9 if a.smoke else 3600
         prepare(a)
+        if a.reuse:
+            reuse(a.out,json.loads((a.out/"plan.json").read_text()),a.reuse)
         return
     p=json.loads((a.out/"plan.json").read_text(encoding="utf8"))
+    require(p.get("protocol")==PROTOCOL,"Legacy plan: prepare a new output directory with --reuse")
     digest=p.pop("id")
     require(hashlib.sha256(json.dumps(p,sort_keys=True).encode()).hexdigest()==digest,"Changed plan")
     p["id"]=digest

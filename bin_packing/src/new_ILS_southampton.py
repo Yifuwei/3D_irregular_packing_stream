@@ -810,13 +810,13 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
                  orientations_list, packing_alg, selection_type, selection_range, accessible_check,
                  SCH_nesting_strategy, orien_evaluation, ALG, container_size, container_shape,
                  iteration_limit=None, time_limit=None, kick_trigger_time="auto",
-                 kick_level='medium', flag_NFV_POOL=False, visualisation=False, _TRACE=False, ca_search_observer=None, piece_seed=101, position_seed=202, ls_limit=None, run_stats=None, search_limit_s=None):
+                 kick_level='medium', flag_NFV_POOL=False, visualisation=False, _TRACE=False, ca_search_observer=None, piece_seed=101, position_seed=202, ls_limit=None, run_stats=None, search_limit_s=None, trial_observer=None):
     
     """Run dynamic-preference descent and kicks with independent best states.
 
     ls_limit counts only local repacks. search_limit_s starts after construction.
     run_stats optionally records phase timings.
-    Auto kicks follow ceil(n/2) consecutive rejected LS repacking calls.
+    Auto kicks follow ceil(n/2) consecutive unsuccessful piece selections.
     Improvements and kicks reset the failure counter; total search continues.
 
     iteration_limit counts evaluated neighbors and kick solutions, excluding
@@ -972,8 +972,6 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
                 global_best_perform = perform_this_iter
                 global_best_orientations_list_no_bin = list(candidate_orientations)
             prune_data_pool(data_pool, "origin", local_best_iteration, global_best_iteration)
-        else:
-            no_change_time += 1
         trace(f"Evaluation {n_iter}: N-U*={perform_this_iter}, accepted={accepted}, kick={is_kick}")
         return accepted, N
 
@@ -1000,6 +998,8 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
         if not other_orientations:
             break
 
+        if trial_observer is not None:
+            trial_observer()
         for each_orientation in other_orientations:
             if budget_exhausted():
                 nonstop = False
@@ -1022,7 +1022,10 @@ def improved_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho, orientat
                 break
             if accepted:
                 break
-
+            if each_orientation != other_orientations[-1]:
+                continue
+            # Only a completely rejected neighborhood counts as one failure.
+            no_change_time += 1
             if kick_trigger_time is not None and no_change_time >= kick_trigger_time:
                 # Retain the existing global-best-based perturbation policy.
                 tem = list(global_best_orientations_list_no_bin)
@@ -1783,21 +1786,21 @@ def improved_GRASP_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho,
                        flag_NFV_POOL=False, visualisation=False, _TRACE=False,
                        random_CA_threshold=5, restart_limit=None,
                        rcl_tolerance=0.10, piece_seed=101, position_seed=202,
-                       kick_seed=None, rcl_observer=None):
+                       kick_seed=None, rcl_observer=None, trial_observer=None):
     """Improved GRASP construction followed by bounded improved ILS.
 
     Each restart constructs a fresh random RCL/PES solution. Descent uses
     improved_repack and the improved layout-weighted piece selector. After
-    kick_trigger_time consecutive rejected LS repacking calls, perturb the restart's
+    kick_trigger_time consecutive unsuccessful piece selections, perturb the restart's
     best orientations and unconditionally accept the kick as the current
     solution. Every selected kick orientation actually changes. The restart
     best and run best survive worsening kicks.
 
-    iter_limit_per_iter limits LS neighbor evaluations; construction does
+    iter_limit_per_iter limits piece selection trials; construction does
     not consume it. Each kick counts as one additional search iteration.
-    None for iter_limit_per_iter resolves to n LS repacking calls per
+    None for iter_limit_per_iter resolves to n piece selections per
     restart. Improvements do not reset that budget. 'auto' for the kick
-    trigger resolves to ceil(n/2) rejected LS repacking calls, reset on
+    trigger resolves to ceil(n/2) failed piece selections, reset on
     improvement. Kicks do not consume the LS budget. At the budget boundary
     reconstruct immediately rather than starting a kick. There is
     no stall-based restart; stalls trigger kicks. None disables kicks.
@@ -1891,11 +1894,11 @@ def improved_GRASP_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho,
         restart_best = current
         if best is None or current['score'] < best['score']:
             best = current
-        attempts = ls_attempts = no_change_time = iter_piece_selection = 0
+        attempts = trials = no_change_time = iter_piece_selection = 0
         visited_pieces.clear()
         exclude_last_bin = True
         trace(f"improved_GRASP_ILS restart {restart}: {current['score']}")
-        while (ls_attempts < iter_limit_per_iter and not exhausted()
+        while (trials < iter_limit_per_iter and not exhausted()
                and len(current['bin_real_layout']) > 1):
             selection_info = [None] * len(object_info_total)
             for bin_layout, ids in zip(current['bin_real_layout'], current['pieces_order']):
@@ -1911,8 +1914,12 @@ def improved_GRASP_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho,
             neighbors = [o for o in choices if o != current['orientations'][selected]]
             if not neighbors:
                 break
+            # A restart's outer budget survives improvements and kicks.
+            trials += 1
+            if trial_observer is not None:
+                trial_observer()
             for orientation in neighbors:
-                if ls_attempts >= iter_limit_per_iter or exhausted():
+                if exhausted():
                     break
                 candidate = snapshot(improved_repack(
                     copy.deepcopy(object_info_total), (selected, orientation),
@@ -1921,7 +1928,6 @@ def improved_GRASP_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho,
                     container_size, container_shape, rho, max_radio,
                     packing_alg, orien_evaluation, SCH_nesting_strategy, **ls_common))
                 attempts += 1
-                ls_attempts += 1
                 if candidate['score'] < best['score']:
                     best = candidate
                 if candidate['score'] < restart_best['score']:
@@ -1938,11 +1944,13 @@ def improved_GRASP_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho,
                     no_change_time = iter_piece_selection = 0
                     visited_pieces.clear()
                     break
+                if orientation != neighbors[-1]:
+                    continue
                 no_change_time += 1
                 if candidate['metrics'][0] == 1 or exhausted():
                     break
                 if (kick_trigger_time is not None and no_change_time >= kick_trigger_time
-                        and ls_attempts < iter_limit_per_iter and not exhausted()):
+                        and trials < iter_limit_per_iter and not exhausted()):
                     # The restart best plays the standalone ILS best-state role.
                     perturbed = list(restart_best['orientations'])
                     count = int(np.ceil(len(object_info_total) * fractions[kick_level]))
@@ -1963,7 +1971,7 @@ def improved_GRASP_ILS(object_info_total, nfv_pool, ifv_pool, max_radio, rho,
                     no_change_time = iter_piece_selection = 0
                     visited_pieces.clear()
                     exclude_last_bin = False
-                    trace(f"Restart {restart}, iteration {attempts}, kick after LS evaluation {ls_attempts}: {current['score']}")
+                    trace(f"Restart {restart}, iteration {attempts}, kick after piece trial {trials}: {current['score']}")
                     # Rebuild selection from the accepted kick.
                     break
 

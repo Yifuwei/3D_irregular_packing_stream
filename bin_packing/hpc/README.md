@@ -43,3 +43,32 @@ independent insertion-path replay. Results include placements in results/*.json.
 runs.csv contains individual results. summary.csv averages each of 40 cells over
 45 runs, with BR the fraction using strictly fewer bins than the matched CA.
 The pilot covers only shapesnew, two settings and four algorithms.
+
+## Piece trial revision (T6trial)
+
+Use a fresh checkout outside the running job tree. Never update code under
+pending jobs. Set OLD to the absolute path of the original production directory.
+From the new bin_packing/hpc directory run
+
+    python test_trials.py
+    python full.py prepare production_v2 --reuse "$OLD"
+    python full.py submit production_v2 --ils-only --parallel 15 --dry-run
+    python full.py submit production_v2 --ils-only --parallel 15
+
+Only ILS and GRASP-ILS are scheduled in this mode. After BOTH campaigns stop,
+repeat the import to include late CA and GRASP results and check completeness.
+
+    python full.py prepare production_v2 --reuse "$OLD"
+    python full.py collect production_v2
+
+If any results are missing after both campaigns stop, submit production_v2
+without --ils-only and collect again after completion. Reuse requires the
+original plan with matching tasks, seeds and settings. Each imported result
+retains its source_id. Old ILS results are never imported.
+
+piece_trials counts started piece selections (including a final trial cut
+short by time), ls counts individual neighbor repacks. GRASP-ILS allows N
+selections per restart. Each selection tries up to nine alternatives and
+stops at the first improvement. ILS and GRASP-ILS count a failure only after
+all alternatives fail. An improvement or kick clears the failure streak.
+Reconstruction takes precedence over a kick at the outer budget boundary.
