@@ -14,7 +14,7 @@ out=$(mktemp -d "$base/${action}_XXXXXXXX")
 mkdir "$out/logs"
 opts=(--partition="${PARTITION:-gpu}" --nodes=1 --ntasks=1)
 if [[ -n "${ACCOUNT:-}" ]]; then opts+=(--account="$ACCOUNT"); fi
-job=$(sbatch --parsable "${opts[@]}" --job-name=ca30 --array="$arr" --gres="${GRES:-gpu:1}" --cpus-per-task=4 --mem=32G --time="${WALLTIME:-04:00:00}" --output="$out/logs/%A_%a.log" run.slurm "$PWD" "$out" "$action")
+job=$(sbatch --parsable "${opts[@]}" --job-name=ca30 --array="$arr" --gres="${GRES:-gpu:1}" --cpus-per-task=4 --mem="${TASK_MEM:-16G}" --time="${WALLTIME:-04:00:00}" --output="$out/logs/%A_%a.log" run.slurm "$PWD" "$out" "$action")
 echo "Array $job -> $out"
 if [[ "$action" == full ]]; then
  sbatch "${opts[@]}" --job-name=ca30_report --dependency="afterany:${job%%;*}" --mem=4G --time=00:15:00 --output="$out/logs/report_%j.log" run.slurm "$PWD" "$out" collect
